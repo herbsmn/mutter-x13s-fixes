@@ -1,0 +1,88 @@
+Description: Seed primary and cursor assignments from the initial DRM snapshot
+ Experimental diagnostic patch for X13s. Log inherited and selected planes.
+Forwarded: no
+
+--- a/src/backends/native/meta-kms-plane.h
++++ b/src/backends/native/meta-kms-plane.h
+@@ -65,6 +65,8 @@
+ META_EXPORT_TEST
+ uint32_t meta_kms_plane_get_id (MetaKmsPlane *plane);
+ 
++uint32_t meta_kms_plane_get_initial_crtc_id (MetaKmsPlane *plane);
++
+ META_EXPORT_TEST
+ MetaKmsPlaneType meta_kms_plane_get_plane_type (MetaKmsPlane *plane);
+ 
+--- a/src/backends/native/meta-kms-plane.c
++++ b/src/backends/native/meta-kms-plane.c
+@@ -47,6 +47,7 @@
+ 
+   uint32_t id;
+ 
++  uint32_t initial_crtc_id;
+   uint32_t possible_crtcs;
+ 
+   MetaKmsPlaneRotation rotations;
+@@ -758,6 +759,7 @@
+   plane = g_object_new (META_TYPE_KMS_PLANE, NULL);
+   plane->type = type;
+   plane->id = drm_plane->plane_id;
++  plane->initial_crtc_id = drm_plane->crtc_id;
+   plane->possible_crtcs = drm_plane->possible_crtcs;
+   plane->device = meta_kms_impl_device_get_device (impl_device);
+ 
+@@ -848,3 +850,10 @@
+ 
+   g_assert_not_reached ();
+ }
++
++/* Snapshot at enumeration, not a live query of the DRM state. */
++uint32_t
++meta_kms_plane_get_initial_crtc_id (MetaKmsPlane *plane)
++{
++  return plane->initial_crtc_id;
++}
+--- a/src/backends/native/meta-crtc-kms.c
++++ b/src/backends/native/meta-crtc-kms.c
+@@ -553,6 +553,41 @@
+ 
+   crtc_kms->kms_crtc = kms_crtc;
+ 
++  /* Seed the existing allocator once. Later config changes own these fields. */
++  if (!meta_kms_crtc_is_leased (kms_crtc))
++    {
++      MetaKmsDevice *device = meta_kms_crtc_get_device (kms_crtc);
++      GList *l;
++
++      for (l = meta_kms_device_get_planes (device); l; l = l->next)
++        {
++          MetaKmsPlane *plane = l->data;
++          MetaKmsPlaneType type = meta_kms_plane_get_plane_type (plane);
++          uint32_t initial_id = meta_kms_plane_get_initial_crtc_id (plane);
++
++          if (!initial_id || initial_id != meta_kms_crtc_get_id (kms_crtc))
++            continue;
++
++          g_message ("X13S-KMS: initial plane %u (%s) on CRTC %u",
++                     meta_kms_plane_get_id (plane),
++                     meta_kms_plane_type_to_string (type), initial_id);
++          if (!meta_kms_plane_is_usable_with (plane, kms_crtc))
++            continue;
++
++          if (type == META_KMS_PLANE_TYPE_PRIMARY &&
++              !crtc_kms->assigned_primary_plane)
++            crtc_kms->assigned_primary_plane = plane;
++          else if (type == META_KMS_PLANE_TYPE_CURSOR &&
++                   !crtc_kms->assigned_cursor_plane)
++            crtc_kms->assigned_cursor_plane = plane;
++          else
++            continue;
++
++          g_message ("X13S-KMS: seeded plane %u on CRTC %u",
++                     meta_kms_plane_get_id (plane), initial_id);
++        }
++    }
++
+   g_object_set_qdata (G_OBJECT (kms_crtc), kms_crtc_crtc_kms_quark, crtc_kms);
+ 
+   return crtc_kms;
